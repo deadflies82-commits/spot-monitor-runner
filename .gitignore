@@ -7,3 +7,6 @@ state_dir/
 *.log
 *.lock
 *.pid
+.state_key
+market_cache/
+apps_script.gs

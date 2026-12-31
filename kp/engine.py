@@ -652,22 +652,6 @@ class Engine:
     def write_heartbeat_summary(self, mode_label, rows, note=''):
         ts = hst(time.time())
         paused = os.path.exists(os.path.join(self.dir, 'PAUSE_NEW_ENTRIES'))
-        lines = [
-            f'### Spot Monitor Heartbeat ({ts})',
-            f'- **Mode:** `{mode_label}` | **New entries paused:** `{paused}` | **Open positions:** `{len(self.state.get("positions", {}))}`',
-        ]
-        if note:
-            lines.append(f'- **Note:** {note}')
-        if rows:
-            lines.append('')
-            lines.append('| Pair | Bid | Last | Stop | Target | Stop Status |')
-            lines.append('|---|---:|---:|---:|---:|---|')
-            for r in rows:
-                lines.append(f"| {r['name']} | {r['bid']:.6g} | {r['last']:.6g} | {r['stop']:.6g} | {r['target']:.6g} | {r['stop_status']} |")
-        summary_md = '\n'.join(lines) + '\n'
-        sp = os.path.join(self.dir, 'heartbeat_summary.md')
-        with open(sp, 'w') as fh:
-            fh.write(summary_md)
         hlog = os.path.join(self.dir, 'heartbeat.log')
         pos_str = ', '.join(f"{r['name']}={r['bid']:.6g}({r['stop_status']})" for r in rows) or 'none'
         entry_line = f"{ts} | mode={mode_label} | paused={paused} | open={len(rows)} | {pos_str}" + (f" | {note}" if note else "")
@@ -680,7 +664,6 @@ class Engine:
         prev.append(entry_line)
         with open(hlog, 'w') as fh:
             fh.write('\n'.join(prev) + '\n')
-        log.info('HEARTBEAT %s', entry_line)
 
     def public_check(self):
         log.info('PUBLIC_CHECK start (no private API calls, no orders)')
