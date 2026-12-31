@@ -1,0 +1,130 @@
+name: Spot Engine Monitor
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Run mode (auto reads state/ENABLED; observe=read-only; public-check=no keys; live=live pass)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - observe
+          - public-check
+          - live
+
+permissions:
+  contents: write
+
+concurrency:
+  group: spot-engine-run
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: Pacific/Honolulu
+      KP_DIR: ${{ github.workspace }}/state_dir
+      KP_SEED: ${{ github.workspace }}/seed/daily_seed.npz.xz
+      KRAKEN_API_KEY: ${{ secrets.KRAKEN_API_KEY }}
+      KRAKEN_API_SECRET: ${{ secrets.KRAKEN_API_SECRET }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Checkout state branch
+        uses: actions/checkout@v4
+        with:
+          ref: state
+          path: state_dir
+          fetch-depth: 1
+
+      - name: Restore candle cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            state_dir/daily.pkl
+            state_dir/candles
+          key: kp-cache-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            kp-cache-${{ runner.os }}-
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run engine pass
+        id: run_engine
+        run: |
+          set -euo pipefail
+          REQ_MODE="${{ inputs.mode || 'auto' }}"
+          if [ "$REQ_MODE" = "auto" ]; then
+            if [ -f state_dir/ENABLED ]; then
+              MODE="$(tr -d '[:space:]' < state_dir/ENABLED)"
+            else
+              MODE="observe"
+            fi
+          else
+            MODE="$REQ_MODE"
+          fi
+          echo "Resolved mode: $MODE"
+          HAS_KEYS="no"
+          if [ -n "${KRAKEN_API_KEY:-}" ] && [ -n "${KRAKEN_API_SECRET:-}" ]; then
+            HAS_KEYS="yes"
+          fi
+          echo "Has API keys: $HAS_KEYS"
+
+          if [ "$MODE" = "public-check" ]; then
+            python main.py --public-check
+          elif [ "$MODE" = "observe" ]; then
+            if [ "$HAS_KEYS" != "yes" ]; then
+              echo "KRAKEN_API_KEY / KRAKEN_API_SECRET not configured in repo secrets; falling back to public-check."
+              python main.py --public-check
+            else
+              python main.py --observe
+            fi
+          elif [ "$MODE" = "live" ]; then
+            if [ "$HAS_KEYS" != "yes" ]; then
+              echo "::error::KRAKEN_API_KEY and KRAKEN_API_SECRET must be set in repository Actions secrets before live mode can run."
+              exit 1
+            fi
+            LIVE_TRADING_CONFIRM=I_ACCEPT_RISK python main.py --run-once
+          else
+            echo "::error::Unknown mode: $MODE"
+            exit 1
+          fi
+
+      - name: Publish job summary
+        if: always()
+        run: |
+          if [ -f state_dir/heartbeat_summary.md ]; then
+            cat state_dir/heartbeat_summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Persist state to state branch
+        if: success()
+        run: |
+          set -euo pipefail
+          cd state_dir
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for f in state.json banned.json watchlist.json heartbeat.log PAUSE_NEW_ENTRIES ENABLED; do
+            [ -f "$f" ] && git add -f "$f"
+          done
+          if ! git diff --cached --quiet; then
+            git commit -m "heartbeat: $(date '+%Y-%m-%d %H:%M HST')"
+            git pull --rebase origin state || true
+            git push origin state
+          else
+            echo "No state changes to commit."
+          fi
